@@ -102,6 +102,119 @@ autoinstall:
   # ---------------------------------------------------------
   user-data:
     write_files:
+      - path: /usr/local/share/meu-ambiente/set-wallpaper.sh
+        owner: root:root
+        permissions: "0644"
+        content: |
+          #!/usr/bin/env bash
+
+          set -euo pipefail
+
+          RICE_DIR="$HOME/.config/ubuntu-rice"
+          DAY_WALLPAPER="$RICE_DIR/wallpapers/day.jpg"
+          NIGHT_WALLPAPER="$RICE_DIR/wallpapers/night.png"
+
+          set_wallpaper() {
+              local wallpaper="$1"
+              local color_scheme="$2"
+
+              if [[ ! -f "$wallpaper" ]]; then
+                  echo "Wallpaper não encontrado: $wallpaper" >&2
+                  exit 1
+              fi
+
+              local uri
+              uri="file://$(realpath "$wallpaper")"
+
+              gsettings set org.gnome.desktop.background picture-uri "$uri"
+              gsettings set org.gnome.desktop.background picture-uri-dark "$uri"
+              gsettings set org.gnome.desktop.background picture-options "zoom"
+              gsettings set org.gnome.desktop.interface color-scheme "$color_scheme"
+          }
+
+          case "${1:-auto}" in
+              day)
+                  set_wallpaper "$DAY_WALLPAPER" "prefer-light"
+                  ;;
+
+              night)
+                  set_wallpaper "$NIGHT_WALLPAPER" "prefer-dark"
+                  ;;
+
+              auto)
+                  current_hour="$(date +%H)"
+                  current_hour=$((10#$current_hour))
+
+                  if (( current_hour >= 5 && current_hour < 17 )); then
+                      set_wallpaper "$DAY_WALLPAPER" "prefer-light"
+                  else
+                      set_wallpaper "$NIGHT_WALLPAPER" "prefer-dark"
+                  fi
+                  ;;
+
+              *)
+                  echo "Uso: $0 {day|night|auto}" >&2
+                  exit 1
+                  ;;
+          esac
+
+      - path: /usr/local/share/meu-ambiente/systemd/ubuntu-rice-day.timer
+        owner: root:root
+        permissions: "0644"
+        content: |
+          [Unit]
+          Description=Ativa o wallpaper diurno às 05:00
+
+          [Timer]
+          OnCalendar=*-*-* 05:00:00
+          Persistent=true
+          Unit=ubuntu-rice-wallpaper.service
+
+          [Install]
+          WantedBy=timers.target
+
+      - path: /usr/local/share/meu-ambiente/systemd/ubuntu-rice-night.timer
+        owner: root:root
+        permissions: "0644"
+        content: |
+          [Unit]
+          Description=Ativa o wallpaper noturno as 17:00
+
+          [Timer]
+          OnCalendar=*-*-* 17:00:00
+          Persistent=true
+          Unit=ubuntu-rice-wallpaper.service
+
+          [Install]
+          WantedBy=timers.target
+
+      - path: /usr/local/share/meu-ambiente/systemd/ubuntu-rice-session.service
+        owner: root:root
+        permissions: "0644"
+        content: |
+          [Unit]
+          Description=Aplica o Ubuntu Rice ao iniciar a sessão gráfica
+          After=graphical-session.target
+          PartOf=graphical-session.target
+
+          [Service]
+          Type=oneshot
+          ExecStart=%h/.config/ubuntu-rice/scripts/set-wallpaper.sh auto
+
+          [Install]
+          WantedBy=graphical-session.target
+
+      - path: /usr/local/share/meu-ambiente/systemd/ubuntu-rice-wallpaper.service
+        owner: root:root
+        permissions: "0644"
+        content: |
+          [Unit]
+          Description=Aplica o wallpaper do Ubuntu Rice
+
+          [Service]
+          Type=oneshot
+          ExecStart=%h/.config/ubuntu-rice/scripts/set-wallpaper.sh auto
+
       - path: /usr/local/sbin/setup-development-environment
         owner: root:root
         permissions: "0755"
@@ -118,6 +231,51 @@ autoinstall:
           DEV_HOME="/home/${DEV_USER}"
 
           export DEBIAN_FRONTEND=noninteractive
+
+          # -------------------------------------------------
+          # Personalizações: wallpaper
+          # (ficam no início para não depender dos downloads abaixo)
+          # -------------------------------------------------
+
+          STAGE=/usr/local/share/meu-ambiente
+          RICE_DIR="${DEV_HOME}/.config/ubuntu-rice"
+          UNIT_DIR="${DEV_HOME}/.config/systemd/user"
+
+          as_user() { sudo -u "${DEV_USER}" -H "$@"; }
+
+          # Wallpaper: pastas, script, serviços e timers
+          as_user mkdir -p \
+            "${RICE_DIR}/scripts" \
+            "${RICE_DIR}/wallpapers" \
+            "${UNIT_DIR}/timers.target.wants" \
+            "${UNIT_DIR}/graphical-session.target.wants"
+
+          as_user install -m 0755 \
+            "${STAGE}/set-wallpaper.sh" "${RICE_DIR}/scripts/"
+
+          as_user install -m 0644 "${STAGE}"/systemd/* "${UNIT_DIR}/"
+
+          # Ativa criando os links (ainda não há sessão do usuário)
+          for unit in ubuntu-rice-day.timer ubuntu-rice-night.timer; do
+            as_user ln -sfn "../${unit}" "${UNIT_DIR}/timers.target.wants/${unit}"
+          done
+
+          as_user ln -sfn ../ubuntu-rice-session.service \
+            "${UNIT_DIR}/graphical-session.target.wants/ubuntu-rice-session.service"
+
+          # Imagens (uma falha aqui não interrompe a instalação)
+          S3=https://ubuntucommunity.s3.us-east-2.amazonaws.com
+          DAY_ID=3X/0/7/070a4d729f3d3577cb33706cdb0942931c7a50d3
+
+          as_user curl -fsSL --retry 3 -o "${RICE_DIR}/wallpapers/day.jpg" \
+            "${S3}/original/${DAY_ID}.jpeg" ||
+            as_user curl -fsSL --retry 3 -o "${RICE_DIR}/wallpapers/day.jpg" \
+              "${S3}/optimized/${DAY_ID}_2_800x450.jpeg" ||
+            echo "AVISO: não foi possível baixar day.jpg"
+
+          as_user curl -fsSL --retry 3 -o "${RICE_DIR}/wallpapers/night.png" \
+            "${S3}/original/3X/3/b/3b3270dae598331eb89196b642730222e803b24f.jpeg" ||
+            echo "AVISO: não foi possível baixar night.png"
 
           echo "Iniciando configuração do ambiente de desenvolvimento..."
 
