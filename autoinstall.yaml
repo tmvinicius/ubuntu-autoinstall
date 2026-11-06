@@ -215,6 +215,20 @@ autoinstall:
           Type=oneshot
           ExecStart=%h/.config/ubuntu-rice/scripts/set-wallpaper.sh auto
 
+      - path: /usr/local/share/meu-ambiente/commit_data.sh
+        owner: root:root
+        permissions: "0644"
+        content: |
+
+          # Uso: commit_data "AAAA-MM-DDTHH:MM:SS-03:00" "mensagem"
+          commit_data() {
+              if [ -z "$1" ] || [ -z "$2" ]; then
+                  echo "Uso: commit_data \"AAAA-MM-DDTHH:MM:SS-03:00\" \"mensagem\""
+                  return 1
+              fi
+              GIT_AUTHOR_DATE="$1" GIT_COMMITTER_DATE="$1" git commit -m "$2"
+          }
+
       - path: /usr/local/sbin/setup-development-environment
         owner: root:root
         permissions: "0755"
@@ -233,7 +247,7 @@ autoinstall:
           export DEBIAN_FRONTEND=noninteractive
 
           # -------------------------------------------------
-          # Personalizações: wallpaper
+          # Personalizações: commit_data e wallpaper
           # (ficam no início para não depender dos downloads abaixo)
           # -------------------------------------------------
 
@@ -242,6 +256,9 @@ autoinstall:
           UNIT_DIR="${DEV_HOME}/.config/systemd/user"
 
           as_user() { sudo -u "${DEV_USER}" -H "$@"; }
+
+          # commit_data
+          cat "${STAGE}/commit_data.sh" >> "${DEV_HOME}/.bashrc"
 
           # Wallpaper: pastas, script, serviços e timers
           as_user mkdir -p \
