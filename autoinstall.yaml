@@ -35,6 +35,8 @@ autoinstall:
     - pkg-config
     - sudo
     - fontconfig
+    - dconf-cli
+    - python3-gi
 
     # -------------------------------------------------------
     # Python
@@ -102,6 +104,88 @@ autoinstall:
   # ---------------------------------------------------------
   user-data:
     write_files:
+      - path: /usr/local/bin/girar-monitor.py
+        owner: root:root
+        permissions: "0755"
+        content: |
+          #!/usr/bin/env python3
+          """Alterna o monitor AOC entre paisagem e retrato no GNOME (Wayland ou X11)."""
+          import sys
+          from gi.repository import Gio, GLib
+
+          FABRICANTE = "AOC"   # monitor que será girado
+          RETRATO = 3          # 3 = lado correto no meu braço; 1 = lado oposto
+
+          bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+
+          def chamar(metodo, args=None):
+              return bus.call_sync(
+                  "org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig",
+                  "org.gnome.Mutter.DisplayConfig", metodo, args, None,
+                  Gio.DBusCallFlags.NONE, -1, None)
+
+          serial, monitores, logicos, props = chamar("GetCurrentState").unpack()
+
+          info = {}
+          for (conector, fabricante, _, _), modos, mprops in monitores:
+              atual = next((m for m in modos if m[6].get("is-current")), None)
+              info[conector] = (fabricante, atual, mprops)
+
+          layout = props.get("layout-mode", 1)
+
+          def tamanho(tela):
+              _, modo, _ = info[tela["conectores"][0]]
+              w, h = modo[1], modo[2]
+              if tela["giro"] % 2:
+                  w, h = h, w
+              if layout == 1:  # coordenadas lógicas consideram a escala
+                  w, h = round(w / tela["escala"]), round(h / tela["escala"])
+              return w, h
+
+          telas = [dict(x=x, y=y, escala=s, giro=t, principal=p,
+                        conectores=[m[0] for m in ms])
+                   for x, y, s, t, p, ms, _ in logicos]
+
+          alvo = next((t for t in telas
+                       if any(info[c][0] == FABRICANTE for c in t["conectores"])), None)
+          if alvo is None:
+              sys.exit(f"Monitor {FABRICANTE} não encontrado ou desligado.")
+
+          largura_antes, _ = tamanho(alvo)
+          direita_antes = alvo["x"] + largura_antes
+          alvo["giro"] = 0 if alvo["giro"] else RETRATO
+          delta = tamanho(alvo)[0] - largura_antes
+
+          # Empurra quem está à direita, para não sobrar buraco nem sobreposição
+          for t in telas:
+              if t is not alvo and t["x"] >= direita_antes:
+                  t["x"] += delta
+
+          # O GNOME exige que o desenho comece em (0, 0)
+          min_x = min(t["x"] for t in telas)
+          min_y = min(t["y"] for t in telas)
+
+          def opcoes(conector):
+              mprops = info[conector][2]
+              o = {}
+              if "color-mode" in mprops:
+                  o["color-mode"] = GLib.Variant("u", mprops["color-mode"])
+              if "is-underscanning" in mprops:
+                  o["underscanning"] = GLib.Variant("b", mprops["is-underscanning"])
+              return o
+
+          config = [(t["x"] - min_x, t["y"] - min_y, t["escala"], t["giro"], t["principal"],
+                     [(c, info[c][1][0], opcoes(c)) for c in t["conectores"]])
+                    for t in telas]
+
+          extras = {}
+          if props.get("supports-changing-layout-mode"):
+              extras["layout-mode"] = GLib.Variant("u", layout)
+
+          # método 1 = aplica na hora, sem pedir confirmação
+          chamar("ApplyMonitorsConfig", GLib.Variant(
+              "(uua(iiduba(ssa{sv}))a{sv})", (serial, 1, config, extras)))
+
       - path: /usr/local/share/meu-ambiente/set-wallpaper.sh
         owner: root:root
         permissions: "0644"
@@ -229,6 +313,18 @@ autoinstall:
               GIT_AUTHOR_DATE="$1" GIT_COMMITTER_DATE="$1" git commit -m "$2"
           }
 
+      - path: /etc/dconf/db/local.d/00-girar-monitor
+        owner: root:root
+        permissions: "0644"
+        content: |
+          [org/gnome/settings-daemon/plugins/media-keys]
+          custom-keybindings=['/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/girar-monitor/']
+
+          [org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/girar-monitor]
+          name='Girar monitor AOC'
+          command='/usr/local/bin/girar-monitor.py'
+          binding='<Super><Alt>m'
+
       - path: /usr/local/sbin/setup-development-environment
         owner: root:root
         permissions: "0755"
@@ -247,7 +343,7 @@ autoinstall:
           export DEBIAN_FRONTEND=noninteractive
 
           # -------------------------------------------------
-          # Personalizações: commit_data e wallpaper
+          # Personalizações: commit_data, wallpaper e monitor
           # (ficam no início para não depender dos downloads abaixo)
           # -------------------------------------------------
 
@@ -293,6 +389,14 @@ autoinstall:
           as_user curl -fsSL --retry 3 -o "${RICE_DIR}/wallpapers/night.png" \
             "${S3}/original/3X/3/b/3b3270dae598331eb89196b642730222e803b24f.jpeg" ||
             echo "AVISO: não foi possível baixar night.png"
+
+          # Atalho Super+Alt+M para girar o monitor
+          install -d /etc/dconf/profile
+          [ -f /etc/dconf/profile/user ] ||
+            echo "user-db:user" > /etc/dconf/profile/user
+          grep -qx "system-db:local" /etc/dconf/profile/user ||
+            echo "system-db:local" >> /etc/dconf/profile/user
+          dconf update || echo "AVISO: falha ao registrar o atalho"
 
           echo "Iniciando configuração do ambiente de desenvolvimento..."
 
